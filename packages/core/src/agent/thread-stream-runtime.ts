@@ -10109,7 +10109,10 @@ export class AgentThreadStreamRuntime {
     control.observers++;
     try {
       await control.ready;
-      await resolvedPubSub.subscribe(topic, onEvent);
+      // A remote run has no local reader to supply the unsaved part of its current step.
+      // Let the history filter below reconcile retained parts with the stored messages.
+      if (options.withInitialHistory) await resolvedPubSub.subscribeWithReplay(topic, onEvent);
+      else await resolvedPubSub.subscribe(topic, onEvent);
     } catch (error) {
       control.references--;
       control.observers--;

@@ -10,6 +10,12 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model'
 function createModel() {
   let calls = 0;
   return new MockLanguageModelV2({
+    doGenerate: async () => ({
+      content: [{ type: 'text', text: 'done' }],
+      finishReason: 'stop',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      warnings: [],
+    }),
     doStream: async () => {
       calls++;
       const parts: any[] =
@@ -58,53 +64,65 @@ function setup(tools: Record<string, any> = { ask: createAsk() }) {
 
 describe('resume with data that fails the tool resumeSchema', () => {
   for (const method of ['resumeGenerate', 'resumeStream'] as const) {
-    it(`${method}() accepts the schema advertised by the hook that suspended the call`, async () => {
-      const decision = {
-        type: 'object',
-        properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
-        required: ['decision'],
-      };
-      const ask = createTool({
-        id: 'ask',
-        description: 'Read an answer',
-        inputSchema: z.object({}),
-        resumeSchema: z.object({ answer: z.string() }),
-        execute: async () => ({ answer: 'blue' }),
-      });
-      const agent = new Agent({
-        id: 'asker',
-        name: 'asker',
-        instructions: 'ask',
-        model: createModel(),
-        tools: { ask },
-        hooks: {
-          beforeToolCall: ({ context }) => {
-            const invocation = context as MastraToolInvocationOptions;
-            if (invocation.suspendPayload) {
-              return { proceed: false, output: invocation.resumeData.decision === 'show' ? 'blue' : 'hidden' };
-            }
+    it.each([false, 'default', 'evented'] as const)(
+      `${method}() uses the suspending hook's schema (engine: %s)`,
+      async executionEngine => {
+        const decision = {
+          type: 'object',
+          properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
+          required: ['decision'],
+        };
+        const ask = createTool({
+          id: 'ask',
+          description: 'Read an answer',
+          inputSchema: z.object({}),
+          resumeSchema: z.object({ answer: z.string() }),
+          execute: async () => ({ answer: 'blue' }),
+        });
+        const agent = new Agent({
+          id: 'asker',
+          name: 'asker',
+          instructions: 'ask',
+          durable: { executionEngine },
+          model: createModel(),
+          tools: { ask },
+          hooks: {
+            beforeToolCall: ({ context }) => {
+              const invocation = context as MastraToolInvocationOptions;
+              if (invocation.suspendPayload) {
+                return { proceed: false, output: invocation.resumeData.decision === 'show' ? 'blue' : 'hidden' };
+              }
+            },
+            afterToolCall: async ({ context }) => {
+              const invocation = context as MastraToolInvocationOptions;
+              await invocation.suspend!({ question: 'Show the answer?' }, { resumeSchema: decision });
+            },
           },
-          afterToolCall: async ({ context }) => {
-            const invocation = context as MastraToolInvocationOptions;
-            await invocation.suspend!({ question: 'Show the answer?' }, { resumeSchema: decision });
-          },
-        },
-      });
-      new Mastra({ agents: { asker: agent }, storage: new InMemoryStore(), logger: false });
-      const first = await (await agent.stream('go')).getFullOutput();
-      expect(first.finishReason).toBe('suspended');
-      expect(first.resumeSchema).toEqual(decision);
-      expect((await agent.listSuspendedRuns()).total).toBe(1);
+        });
+        new Mastra({ agents: { asker: agent }, storage: new InMemoryStore(), logger: false });
+        const first = await (await agent.stream('go', { closeOnSuspend: true })).getFullOutput();
+        expect(first.finishReason).toBe('suspended');
+        expect(first.resumeSchema).toEqual(decision);
+        expect((await agent.listSuspendedRuns()).total).toBe(1);
 
-      const reply = { decision: 'show' };
-      const options = { runId: first.runId! };
-      const resumed =
-        method === 'resumeStream'
-          ? await (await agent.resumeStream(reply, options)).getFullOutput()
-          : await agent.resumeGenerate(reply, options);
-      expect(resumed.text).toBe('done');
-      expect((await agent.listSuspendedRuns()).total).toBe(0);
-    });
+        const reply = { decision: 'show' };
+        const options = { runId: first.runId! };
+        // This would pass the tool's own validator, but is not a reply to the hook.
+        const invalid = { answer: 'blue', decision: 'other' };
+        await expect(
+          method === 'resumeStream'
+            ? agent.resumeStream(invalid, options).then(s => s.getFullOutput())
+            : agent.resumeGenerate(invalid, options),
+        ).rejects.toMatchObject({ id: 'AGENT_RESUME_INVALID_DATA' });
+        expect((await agent.listSuspendedRuns()).total).toBe(1);
+        const resumed =
+          method === 'resumeStream'
+            ? await (await agent.resumeStream(reply, options)).getFullOutput()
+            : await agent.resumeGenerate(reply, options);
+        expect(resumed.text).toBe('done');
+        expect((await agent.listSuspendedRuns()).total).toBe(0);
+      },
+    );
 
     it(`${method}() rejects and leaves the run suspended`, async () => {
       const agent = setup();

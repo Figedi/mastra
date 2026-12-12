@@ -188,7 +188,7 @@ import { DefaultVoice } from '../voice';
 import { createWorkflow } from '../workflows/create';
 import { isUndispatched } from '../workflows/evented/helpers';
 import { loadStepResults, residentStepResults } from '../workflows/run-journal';
-import type { Step } from '../workflows/step';
+import type { Step, SuspendOptions } from '../workflows/step';
 import type { OutputWriter, WorkflowResult, WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import { RESUME_SNAPSHOT_POLL_INTERVAL_MS, RESUME_SNAPSHOT_WAIT_STATUSES } from '../workflows/utils';
 import type { AnyWorkflow } from '../workflows/workflow';
@@ -807,6 +807,8 @@ export interface AgentRunToolCall {
   requiresApproval: boolean;
   /** The tool-defined suspend payload when the tool itself called `suspend()`. */
   suspendPayload?: unknown;
+  /** JSON Schema supplied by the hook that suspended this call. */
+  hookResumeSchema?: JSONSchema7;
 }
 
 /**
@@ -8596,10 +8598,20 @@ export class Agent<
     const wrapped: CoreTool = {
       ...tool,
       execute: async (input: unknown, context: MastraToolInvocationOptions) => {
+        const suspend = context.suspend;
         const hookContext = {
           toolName,
           input,
-          context,
+          context: suspend
+            ? {
+                ...context,
+                suspend: (payload: unknown, options?: SuspendOptions) =>
+                  suspend(payload, {
+                    ...options,
+                    hasHookResumeSchema: !!options?.resumeSchema && typeof options.resumeSchema === 'object',
+                  }),
+              }
+            : context,
           metadata: {
             agentId: this.id,
             agentName: this.name,
@@ -9072,7 +9084,10 @@ export class Agent<
     }
     // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
     if (!tool?.resumeSchema) return;
-    const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
+    // A hook can ask its own question. A tool's own suspension keeps its original
+    // validator, including refinements that cannot be represented in JSON Schema.
+    const schema = target.hookResumeSchema ? toStandardSchema(target.hookResumeSchema) : tool.resumeSchema;
+    const validation = validateToolInput(schema, resumeData, target.toolName);
     if (!validation.error) return;
 
     throw new MastraError({

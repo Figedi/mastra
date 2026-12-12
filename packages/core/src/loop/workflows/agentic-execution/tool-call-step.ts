@@ -862,6 +862,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           return await suspend(
             {
               toolCallSuspended: suspendPayload,
+              ...(options?.hasHookResumeSchema && { hookResumeSchema: options.resumeSchema }),
               __streamState: await serializeStreamStateForSuspend({ usage: suspendedStepUsage }),
               __agentId: agentId,
               ...(agentVersionId ? { __agentVersionId: agentVersionId } : {}),
@@ -1101,6 +1102,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 options: {
                   resumeLabel: options?.resumeLabel,
                   resumeSchema: options?.resumeSchema,
+                  hasHookResumeSchema: options?.hasHookResumeSchema,
                   runId: options?.runId,
                   requireToolApproval: options?.requireToolApproval,
                 },

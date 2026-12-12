@@ -50,6 +50,7 @@ export type EagerSuspensionIntent = {
   options: {
     resumeLabel?: string | string[];
     resumeSchema?: unknown;
+    hasHookResumeSchema?: boolean;
     runId?: string;
     requireToolApproval?: boolean | { toolName?: string; args?: unknown };
   };

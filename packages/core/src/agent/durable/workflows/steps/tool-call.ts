@@ -2358,6 +2358,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           {
             type: 'suspension',
             toolCallSuspended: suspendPayload,
+            ...(suspendOptions?.hasHookResumeSchema && { hookResumeSchema: suspendOptions.resumeSchema }),
             toolCallId,
             toolName,
             resumeLabel: suspendOptions?.resumeLabel,

@@ -120,6 +120,7 @@ describe('resume with data that fails the tool resumeSchema', () => {
             ? await (await agent.resumeStream(reply, options)).getFullOutput()
             : await agent.resumeGenerate(reply, options);
         expect(resumed.text).toBe('done');
+        expect(resumed.toolResults).toMatchObject([{ payload: { toolCallId: 'call-1', result: 'blue' } }]);
         expect((await agent.listSuspendedRuns()).total).toBe(0);
       },
     );
@@ -141,6 +142,31 @@ describe('resume with data that fails the tool resumeSchema', () => {
       expect(resumed.text).toBe('done');
     });
   }
+
+  it('keeps the tool validator when the tool itself supplies a display schema', async () => {
+    const ask = createTool({
+      id: 'ask',
+      description: 'Ask a person',
+      inputSchema: z.object({}),
+      resumeSchema: z.object({ answer: z.string().refine(value => value.trim().length > 0) }),
+      execute: async (_input, { agent }) => {
+        if (agent?.resumeData) return agent.resumeData;
+        return agent!.suspend(
+          { question: 'Which one?' },
+          { resumeSchema: { type: 'object', properties: { answer: { type: 'string' } } } },
+        );
+      },
+    });
+    const agent = setup({ ask });
+    const first = await (await agent.stream('go')).getFullOutput();
+    const options = { runId: first.runId! };
+    await expect(agent.resumeStream({ answer: ' ' }, options)).rejects.toMatchObject({
+      id: 'AGENT_RESUME_INVALID_DATA',
+    });
+    expect((await agent.listSuspendedRuns()).total).toBe(1);
+    const resumed = await agent.resumeStream({ answer: 'blue' }, options);
+    expect((await resumed.getFullOutput()).text).toBe('done');
+  });
 
   it('validates a tool passed through toolsets', async () => {
     const agent = setup({});

@@ -2111,6 +2111,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
         getMessages: contextMessageList ? () => contextMessageList.get.all.db() : undefined,
+        flushMessages:
+          saveQueueManager && state?.threadId && !state.memoryConfig?.readOnly ? () => doFlush() : undefined,
         workspace,
         requestContext,
         [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]: (context: RequestContext) => {

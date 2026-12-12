@@ -3,6 +3,7 @@ import { z } from 'zod/v4';
 import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
+import type { MastraToolInvocationOptions } from '../../tools';
 import { Agent } from '../agent';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model';
 
@@ -57,6 +58,54 @@ function setup(tools: Record<string, any> = { ask: createAsk() }) {
 
 describe('resume with data that fails the tool resumeSchema', () => {
   for (const method of ['resumeGenerate', 'resumeStream'] as const) {
+    it(`${method}() accepts the schema advertised by the hook that suspended the call`, async () => {
+      const decision = {
+        type: 'object',
+        properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
+        required: ['decision'],
+      };
+      const ask = createTool({
+        id: 'ask',
+        description: 'Read an answer',
+        inputSchema: z.object({}),
+        resumeSchema: z.object({ answer: z.string() }),
+        execute: async () => ({ answer: 'blue' }),
+      });
+      const agent = new Agent({
+        id: 'asker',
+        name: 'asker',
+        instructions: 'ask',
+        model: createModel(),
+        tools: { ask },
+        hooks: {
+          beforeToolCall: ({ context }) => {
+            const invocation = context as MastraToolInvocationOptions;
+            if (invocation.suspendPayload) {
+              return { proceed: false, output: invocation.resumeData.decision === 'show' ? 'blue' : 'hidden' };
+            }
+          },
+          afterToolCall: async ({ context }) => {
+            const invocation = context as MastraToolInvocationOptions;
+            await invocation.suspend!({ question: 'Show the answer?' }, { resumeSchema: decision });
+          },
+        },
+      });
+      new Mastra({ agents: { asker: agent }, storage: new InMemoryStore(), logger: false });
+      const first = await (await agent.stream('go')).getFullOutput();
+      expect(first.finishReason).toBe('suspended');
+      expect(first.resumeSchema).toEqual(decision);
+      expect((await agent.listSuspendedRuns()).total).toBe(1);
+
+      const reply = { decision: 'show' };
+      const options = { runId: first.runId! };
+      const resumed =
+        method === 'resumeStream'
+          ? await (await agent.resumeStream(reply, options)).getFullOutput()
+          : await agent.resumeGenerate(reply, options);
+      expect(resumed.text).toBe('done');
+      expect((await agent.listSuspendedRuns()).total).toBe(0);
+    });
+
     it(`${method}() rejects and leaves the run suspended`, async () => {
       const agent = setup();
       const first = await (await agent.stream('go')).getFullOutput();

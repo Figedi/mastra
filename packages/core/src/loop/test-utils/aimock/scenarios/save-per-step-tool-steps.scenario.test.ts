@@ -47,6 +47,50 @@ function assistantMessages(messages: MastraDBMessage[]) {
 describeForAllEngines('AIMock loop scenario: savePerStep across tool steps', engine => {
   const getMock = useLoopScenarioAimock();
 
+  it('lets a tool flush the current invocation before reading the thread with savePerStep off', async () => {
+    const memory = new MockMemory();
+    const threadId = `flush-before-read-${engine}`;
+    const resourceId = 'exporter';
+    let savedDuringCall: MastraDBMessage[] = [];
+    const exportThread = createTool({
+      id: 'exportThread',
+      description: 'Export the current conversation',
+      inputSchema: z.object({}),
+      execute: async (_input, { agent }) => {
+        await agent?.flushMessages?.();
+        savedDuringCall = (await memory.recall({ threadId, resourceId })).messages;
+        return { exported: savedDuringCall.length };
+      },
+    });
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Export this conversation.',
+      tools: { exportThread },
+      memory,
+      threadId,
+      resourceId,
+      savePerStep: false,
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', sequenceIndex: 0 },
+          { toolCalls: [{ id: 'call_export', name: 'exportThread', arguments: {} }] },
+        );
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'Exported.' });
+      },
+    });
+
+    expect(assistantMessages(savedDuringCall).flatMap(message => message.content.parts)).toContainEqual(
+      expect.objectContaining({
+        type: 'tool-invocation',
+        toolInvocation: expect.objectContaining({ toolCallId: 'call_export' }),
+      }),
+    );
+    const { messages } = await memory.recall({ threadId, resourceId });
+    expect(assistantMessages(messages).flatMap(toolResultIds)).toEqual(['call_export']);
+  });
+
   it('saves sequential calls to two tools before the next step runs, without duplicating results', async () => {
     const memory = new MockMemory();
     const threadId = `save-per-step-multi-${engine}`;

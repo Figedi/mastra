@@ -21,6 +21,16 @@ describe('thread-history chunk typing', () => {
     expectTypeOf<Extract<ChunkOf<typeof withPage>, ThreadHistoryChunk>>().toEqualTypeOf<ThreadHistoryChunk>();
   });
 
+  it('allows unpaginated history with and without run status', async () => {
+    const withInitialHistory = { perPage: false } as const;
+    const history = await agent.subscribeToThread({ ...target, withInitialHistory });
+    expectTypeOf<Extract<ChunkOf<typeof history>, ThreadHistoryChunk>>().toEqualTypeOf<ThreadHistoryChunk>();
+    expectTypeOf<Extract<ChunkOf<typeof history>, ThreadRunStatusChunk>>().toBeNever();
+    const both = await agent.subscribeToThread({ ...target, withInitialHistory, withRunStatus: true });
+    expectTypeOf<Extract<ChunkOf<typeof both>, ThreadHistoryChunk>>().toEqualTypeOf<ThreadHistoryChunk>();
+    expectTypeOf<Extract<ChunkOf<typeof both>, ThreadRunStatusChunk>>().toEqualTypeOf<ThreadRunStatusChunk>();
+  });
+
   it('includes status chunks only when opted in, independently of history', async () => {
     const history = await agent.subscribeToThread({ ...target, withInitialHistory: true });
     expectTypeOf<Extract<ChunkOf<typeof history>, ThreadRunStatusChunk>>().toBeNever();
